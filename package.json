@@ -1,7 +1,7 @@
 {
-  "name": "twilio-voice-rocky",
+  "name": "twilio-voice",
   "version": "1.0.0",
-  "description": "Twilio voice webhook for talking to Rocky via OpenClaw",
+  "description": "Twilio voice webhook for talking to an AI agent via OpenClaw",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

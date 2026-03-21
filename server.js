@@ -1,6 +1,6 @@
 /**
- * twilio-voice-rocky
- * Twilio voice webhook — talk to Rocky via OpenClaw
+ * twilio-voice
+ * Twilio voice webhook — talk to an AI agent via OpenClaw
  *
  * Flow:
  *   1. Incoming call → /voice → greet + start listening
@@ -20,7 +20,10 @@ const {
   OPENCLAW_GATEWAY_URL = 'http://127.0.0.1:18789',
   OPENCLAW_GATEWAY_TOKEN,
   ALLOWED_NUMBERS,          // comma-separated E.164, e.g. "+12015551234,+12015559999"
-  CALL_PIN,                 // numeric PIN required to access Rocky (optional)
+  CALL_PIN,                 // numeric PIN required to talk to the agent (optional)
+  BOT_NAME = 'Assistant',   // display name for the AI agent
+  GREETING,                 // custom greeting message (optional, auto-generated if not set)
+  TTS_VOICE = 'Polly.Joey', // Twilio TTS voice (see https://www.twilio.com/docs/voice/twiml/say#polly)
   PORT = 3050,
 } = process.env;
 
@@ -31,7 +34,7 @@ const allowedNumbers = ALLOWED_NUMBERS
 // Maintain per-call conversation history (keyed by CallSid)
 const conversations = new Map();
 
-// Pending Rocky replies (keyed by CallSid) → { promise, result, error }
+// Pending replies (keyed by CallSid) → { promise, result, error }
 const pendingReplies = new Map();
 
 // ── Middleware: Twilio signature validation ──────────────────────────────────
@@ -65,12 +68,27 @@ function checkAllowlist(req, res, next) {
 }
 
 // ── OpenClaw: send message, get reply ────────────────────────────────────────
-async function askRocky(callSid, userMessage) {
-  // Build message history for this call
+async function askAgent(callSid, userMessage) {
+  // Build message history for this call (may already have system prompt set by /voice)
   if (!conversations.has(callSid)) {
     conversations.set(callSid, []);
   }
   const history = conversations.get(callSid);
+
+  // Inject system context if not already present
+  if (history.length === 0 || history[0].role !== 'system') {
+    history.unshift({
+      role: 'system',
+      content: process.env.SYSTEM_PROMPT ||
+        "You are Rocky, Danny Gershman's AI assistant. " +
+        "This is a voice call with Danny. " +
+        "Danny's Telegram chat ID is 5057727668 (channel: telegram). " +
+        "When Danny asks you to send a Telegram message, use this ID automatically — never ask for it. " +
+        "Use the message tool: action=send, channel=telegram, target=5057727668. " +
+        "Keep responses concise and conversational — short sentences, no markdown, no bullet points. " +
+        "Speak naturally as if in a phone conversation."
+    });
+  }
   history.push({ role: 'user', content: userMessage });
 
   const response = await fetch(`${OPENCLAW_GATEWAY_URL}/v1/chat/completions`, {
@@ -104,13 +122,53 @@ async function askRocky(callSid, userMessage) {
   return reply;
 }
 
+// ── Notify Telegram on call start ────────────────────────────────────────────
+async function notifyCallStart(from, callSid) {
+  const TELEGRAM_CHAT_ID = process.env.NOTIFY_TELEGRAM_CHAT_ID || '5057727668';
+  const GATEWAY_URL = process.env.OPENCLAW_GATEWAY_URL || 'http://127.0.0.1:18789';
+  const GATEWAY_TOKEN = process.env.OPENCLAW_GATEWAY_TOKEN;
+
+  const isKnown = allowedNumbers.length === 0 || allowedNumbers.includes(from);
+  const emoji = isKnown ? '📞' : '⚠️';
+  const who = isKnown ? 'Danny' : `Unknown number: ${from}`;
+  const msg = `${emoji} ${who} is calling in via voice.`;
+
+  try {
+    await fetch(`${GATEWAY_URL}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${GATEWAY_TOKEN}`,
+      },
+      body: JSON.stringify({
+        model: 'openclaw:main',
+        messages: [
+          { role: 'system', content: 'You are a notification relay. Use the message tool to send a Telegram notification, then reply with OK.' },
+          { role: 'user', content: `Send this Telegram message to chat ID ${TELEGRAM_CHAT_ID}: "${msg}"` }
+        ],
+        stream: false,
+      }),
+    });
+    console.log(`[notify] Telegram notification sent for call from ${from}`);
+  } catch (err) {
+    console.error('[notify] Failed to send Telegram notification:', err.message);
+  }
+}
+
 // ── Route: incoming call ─────────────────────────────────────────────────────
 app.post('/voice', (req, res, next) => {
   console.log(`[voice] Hit /voice from ${req.body.From}`);
   next();
 }, validateTwilio, checkAllowlist, (req, res) => {
   const callSid = req.body.CallSid;
-  console.log(`[call] Incoming from ${req.body.From} (${callSid})`);
+  const from = req.body.From;
+  console.log(`[call] Incoming from ${from} (${callSid})`);
+
+  // Notify on first hit only (not on mid-call redirects)
+  if (!conversations.has(callSid)) {
+    conversations.set(callSid, []); // mark immediately to prevent duplicate notifications
+    notifyCallStart(from, callSid); // fire and forget
+  }
 
   const twiml = new twilio.twiml.VoiceResponse();
 
@@ -120,7 +178,7 @@ app.post('/voice', (req, res, next) => {
     const MAX_PIN_ATTEMPTS = 3;
 
     if (callState >= MAX_PIN_ATTEMPTS) {
-      twiml.say({ voice: 'Polly.Joanna', rate: '85%' }, 'Too many incorrect attempts. Goodbye.');
+      twiml.say({ voice: TTS_VOICE, rate: '85%' }, 'Too many incorrect attempts. Goodbye.');
       twiml.hangup();
     } else {
       twiml.pause({ length: 2 });
@@ -131,7 +189,7 @@ app.post('/voice', (req, res, next) => {
         numDigits: CALL_PIN.length,
         timeout: 20,
       });
-      gather.say({ voice: 'Polly.Joanna', rate: '85%' }, 'Please enter your PIN.');
+      gather.say({ voice: TTS_VOICE, rate: '85%' }, 'Please enter your PIN.');
       // If timeout (no digits entered), re-prompt instead of hanging up
       twiml.redirect('/voice');
     }
@@ -146,7 +204,8 @@ app.post('/voice', (req, res, next) => {
     });
     const isFirstContact = !conversations.has(callSid);
     if (isFirstContact) {
-      gather.say({ voice: 'Polly.Joanna' }, "Hey Danny, Rocky here. What's up?");
+      const greetingMsg = GREETING || `Hi, ${BOT_NAME} here. How can I help?`;
+      gather.say({ voice: TTS_VOICE }, greetingMsg);
     }
     twiml.redirect('/voice');
   }
@@ -175,10 +234,10 @@ app.post('/verify-pin', validateTwilio, (req, res) => {
     console.log(`[pin] ${callSid}: incorrect PIN (attempt ${attempts}/${MAX_PIN_ATTEMPTS}) from ${req.body.From}`);
 
     if (attempts >= MAX_PIN_ATTEMPTS) {
-      twiml.say({ voice: 'Polly.Joanna', rate: '85%' }, 'Too many incorrect attempts. Goodbye.');
+      twiml.say({ voice: TTS_VOICE, rate: '85%' }, 'Too many incorrect attempts. Goodbye.');
       twiml.hangup();
     } else {
-      twiml.say({ voice: 'Polly.Joanna', rate: '85%' }, 'Incorrect PIN. Please try again.');
+      twiml.say({ voice: TTS_VOICE, rate: '85%' }, 'Incorrect PIN. Please try again.');
       twiml.redirect('/voice');
     }
   }
@@ -204,9 +263,9 @@ app.post('/respond', validateTwilio, checkAllowlist, (req, res) => {
 
   console.log(`[speech] ${callSid}: "${speechResult}"`);
 
-  // Fire off askRocky in the background
+  // Fire off askAgent in the background
   const entry = { result: null, error: null, done: false };
-  entry.promise = askRocky(callSid, speechResult)
+  entry.promise = askAgent(callSid, speechResult)
     .then(reply => { entry.result = reply; })
     .catch(err => { entry.error = err; })
     .finally(() => { entry.done = true; });
@@ -215,14 +274,14 @@ app.post('/respond', validateTwilio, checkAllowlist, (req, res) => {
   // Return immediate acknowledgment
   const twiml = new twilio.twiml.VoiceResponse();
   const phrase = thinkingPhrases[Math.floor(Math.random() * thinkingPhrases.length)];
-  twiml.say({ voice: 'Polly.Joanna' }, phrase);
+  twiml.say({ voice: TTS_VOICE }, phrase);
   twiml.redirect('/reply');
 
   res.type('text/xml');
   res.send(twiml.toString());
 });
 
-// ── Route: poll for Rocky's reply ────────────────────────────────────────────
+// ── Route: poll for agent's reply ────────────────────────────────────────────
 app.post('/reply', validateTwilio, (req, res) => {
   const callSid = req.body.CallSid;
   const entry = pendingReplies.get(callSid);
@@ -237,7 +296,7 @@ app.post('/reply', validateTwilio, (req, res) => {
 
     if (entry.error) {
       console.error('[error]', entry.error.message);
-      twiml.say({ voice: 'Polly.Joanna' }, "Sorry, I had trouble reaching OpenClaw. Try again in a second.");
+      twiml.say({ voice: TTS_VOICE }, "Sorry, I had trouble reaching OpenClaw. Try again in a second.");
       twiml.redirect('/voice');
     } else {
       const reply = entry.result;
@@ -252,7 +311,7 @@ app.post('/reply', validateTwilio, (req, res) => {
         language: 'en-US',
       });
       const spoken = sanitizeForSpeech(reply);
-      gather.say({ voice: 'Polly.Joanna' }, spoken);
+      gather.say({ voice: TTS_VOICE }, spoken);
 
       // If no follow-up speech, loop
       twiml.redirect('/voice');
@@ -297,7 +356,7 @@ function sanitizeForSpeech(text) {
 
 // ── Start ────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {
-  console.log(`🦝 Rocky voice server listening on port ${PORT}`);
+  console.log(`🤖 ${BOT_NAME} voice server listening on port ${PORT}`);
   console.log(`   Allowlist: ${allowedNumbers.length > 0 ? allowedNumbers.join(', ') : 'OPEN (set ALLOWED_NUMBERS)'}`);
   console.log(`   OpenClaw: ${OPENCLAW_GATEWAY_URL}`);
   console.log(`   Twilio validation: ${TWILIO_AUTH_TOKEN ? 'ON' : 'OFF (dev mode)'}`);

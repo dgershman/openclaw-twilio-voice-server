@@ -1,6 +1,6 @@
-# Rocky Voice Server
+# Twilio Voice Server
 
-Talk to Rocky (OpenClaw) via a Twilio phone call.
+Talk to an AI agent (via OpenClaw) over a Twilio phone call.
 
 ## How it works
 
@@ -10,7 +10,7 @@ You call your Twilio number
   → Greets you, starts listening
   → Your speech → Twilio STT → text
   → Text → OpenClaw /v1/chat/completions
-  → Rocky's reply → Twilio Polly TTS
+  → Agent's reply → Twilio Polly TTS
   → Spoken back to you
   → Loop
 ```
@@ -39,14 +39,14 @@ cp .env.example .env
 # Quick test with ngrok:
 ngrok http 3050
 
-# Or add to your existing cloudflared config:
-# voice.rockyraccoon.bot → localhost:3050
+# Or use a Cloudflare tunnel:
+# your-domain.example.com → localhost:3050
 ```
 
 ### 5. Configure Twilio
 - Go to your Twilio number settings
-- Voice webhook: `POST https://voice.rockyraccoon.bot/voice`
-- Status callback: `POST https://voice.rockyraccoon.bot/status`
+- Voice webhook: `POST https://your-domain.example.com/voice`
+- Status callback: `POST https://your-domain.example.com/status`
 
 ### 6. Start the server
 ```bash
@@ -61,7 +61,11 @@ npm start
 | `OPENCLAW_GATEWAY_TOKEN` | Yes | Your OpenClaw gateway token |
 | `OPENCLAW_GATEWAY_URL` | No | Default: `http://127.0.0.1:18789` |
 | `ALLOWED_NUMBERS` | Recommended | Comma-separated E.164 numbers, e.g. `+12015551234` |
-| `PUBLIC_URL` | Yes | Your public webhook URL, e.g. `https://voice.rockyraccoon.bot` |
+| `CALL_PIN` | No | Numeric PIN callers must enter before speaking to the agent |
+| `BOT_NAME` | No | Display name for the AI agent (default: `Assistant`) |
+| `GREETING` | No | Custom greeting message; auto-generated from `BOT_NAME` if not set |
+| `TTS_VOICE` | No | Twilio Polly TTS voice (default: `Polly.Joey`). Alternatives: `Polly.Joanna`, `Polly.Matthew`, `Polly.Amy` |
+| `PUBLIC_URL` | Yes | Your public webhook URL, e.g. `https://your-domain.example.com` |
 | `PORT` | No | Default: `3050` |
 
 ## Security
@@ -74,4 +78,4 @@ Two layers active by default:
 
 - Conversation history is kept in-memory per call (cleared on hangup)
 - Replies are sanitized for speech (markdown/code stripped)
-- Uses Amazon Polly `Joanna` voice via Twilio — swap to `Matthew`, `Amy`, etc. as preferred
+- Uses Amazon Polly TTS via Twilio — configurable with `TTS_VOICE` env var (default: `Polly.Joey`)
