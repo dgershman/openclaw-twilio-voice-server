@@ -25,7 +25,11 @@ const {
   GREETING,                 // custom greeting message (optional, auto-generated if not set)
   TTS_VOICE = 'Polly.Joey', // Twilio TTS voice (see https://www.twilio.com/docs/voice/twiml/say#polly)
   PORT = 3050,
+  PUBLIC_URL = '',          // e.g. https://voice.rockyraccoon.bot (set this when behind a proxy/tunnel)
 } = process.env;
+
+// Build absolute URL for TwiML action/redirect targets
+const url = (path) => PUBLIC_URL ? `${PUBLIC_URL.replace(/\/$/, '')}${path}` : path;
 
 const allowedNumbers = ALLOWED_NUMBERS
   ? ALLOWED_NUMBERS.split(',').map(n => n.trim())
@@ -184,30 +188,30 @@ app.post('/voice', (req, res, next) => {
       twiml.pause({ length: 2 });
       const gather = twiml.gather({
         input: 'dtmf',
-        action: '/verify-pin',
+        action: url('/verify-pin'),
         method: 'POST',
         numDigits: CALL_PIN.length,
         timeout: 20,
       });
       gather.say({ voice: TTS_VOICE, rate: '85%' }, 'Please enter your PIN.');
       // If timeout (no digits entered), re-prompt instead of hanging up
-      twiml.redirect('/voice');
+      twiml.redirect(url('/voice'));
     }
   } else {
     const gather = twiml.gather({
       input: 'speech',
-      action: '/respond',
+      action: url('/respond'),
       method: 'POST',
       speechTimeout: 7,
       speechModel: 'experimental_conversations',
       language: 'en-US',
     });
-    const isFirstContact = !conversations.has(callSid);
+    const isFirstContact = !conversations.has(callSid) || conversations.get(callSid).length === 0;
     if (isFirstContact) {
       const greetingMsg = GREETING || `Hi, ${BOT_NAME} here. How can I help?`;
       gather.say({ voice: TTS_VOICE }, greetingMsg);
     }
-    twiml.redirect('/voice');
+    twiml.redirect(url('/voice'));
   }
 
   res.type('text/xml');
@@ -227,7 +231,7 @@ app.post('/verify-pin', validateTwilio, (req, res) => {
     console.log(`[pin] ${callSid}: verified`);
     verifiedCalls.add(callSid);
     conversations.delete(callSid + '_pinAttempts');
-    twiml.redirect('/voice');
+    twiml.redirect(url('/voice'));
   } else {
     const attempts = (conversations.get(callSid + '_pinAttempts') || 0) + 1;
     conversations.set(callSid + '_pinAttempts', attempts);
@@ -238,7 +242,7 @@ app.post('/verify-pin', validateTwilio, (req, res) => {
       twiml.hangup();
     } else {
       twiml.say({ voice: TTS_VOICE, rate: '85%' }, 'Incorrect PIN. Please try again.');
-      twiml.redirect('/voice');
+      twiml.redirect(url('/voice'));
     }
   }
 
@@ -275,7 +279,7 @@ app.post('/respond', validateTwilio, checkAllowlist, (req, res) => {
   const twiml = new twilio.twiml.VoiceResponse();
   const phrase = thinkingPhrases[Math.floor(Math.random() * thinkingPhrases.length)];
   twiml.say({ voice: TTS_VOICE }, phrase);
-  twiml.redirect('/reply');
+  twiml.redirect(url('/reply'));
 
   res.type('text/xml');
   res.send(twiml.toString());
@@ -290,21 +294,21 @@ app.post('/reply', validateTwilio, (req, res) => {
   if (!entry || !entry.done) {
     // Not ready yet — pause and poll again
     twiml.pause({ length: 1 });
-    twiml.redirect('/reply');
+    twiml.redirect(url('/reply'));
   } else {
     pendingReplies.delete(callSid);
 
     if (entry.error) {
       console.error('[error]', entry.error.message);
       twiml.say({ voice: TTS_VOICE }, "Sorry, I had trouble reaching OpenClaw. Try again in a second.");
-      twiml.redirect('/voice');
+      twiml.redirect(url('/voice'));
     } else {
       const reply = entry.result;
       console.log(`[reply] ${callSid}: "${reply.slice(0, 100)}..."`);
 
       const gather = twiml.gather({
         input: 'speech',
-        action: '/respond',
+        action: url('/respond'),
         method: 'POST',
         speechTimeout: 7,
         speechModel: 'experimental_conversations',
@@ -314,7 +318,7 @@ app.post('/reply', validateTwilio, (req, res) => {
       gather.say({ voice: TTS_VOICE }, spoken);
 
       // If no follow-up speech, loop
-      twiml.redirect('/voice');
+      twiml.redirect(url('/voice'));
     }
   }
 
